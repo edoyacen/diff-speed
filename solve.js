@@ -20,73 +20,63 @@ function editRuns(oldTokens, newTokens) {
   const oldLen = oldTokens.length;
   const newLen = newTokens.length;
   const maxEdit = oldLen + newLen;
-  const offset = maxEdit + 1;
-  const size = 2 * maxEdit + 3;
-  const oldAt = new Int32Array(size).fill(-2);
-  const nodeAt = new Int32Array(size).fill(-1);
-  const previous = [];
-  const kindOf = [];
-  const countOf = [];
+  const trace = [];
+  // 0 is "no path"; a stored value encodes the old position and the edit direction in one integer.
+  const encode = (oldPos, deletion) => ((oldPos + 2) << 1) | (deletion ? 0 : 1);
+  const position = (encoded) => (encoded >> 1) - 2;
 
-  const extend = (previousNode, kind, count) => {
-    previous.push(previousNode);
-    kindOf.push(kind);
-    countOf.push(count);
-    return previous.length - 1;
-  };
-
-  const walkCommon = (diagonal, oldPos, node) => {
+  const advance = (oldPos, diagonal) => {
     let newPos = oldPos - diagonal;
-    let common = 0;
     while (newPos + 1 < newLen && oldPos + 1 < oldLen && oldTokens[oldPos + 1] === newTokens[newPos + 1]) {
       newPos += 1;
       oldPos += 1;
-      common += 1;
     }
-    return { oldPos, newPos, node: common > 0 ? extend(node, KEEP, common) : node };
+    return oldPos;
   };
 
-  const runsOf = (node) => {
-    const runs = [];
-    for (let at = node; at !== -1; at = previous[at]) runs.push([kindOf[at], countOf[at]]);
-    runs.reverse();
-    return runs;
-  };
-
-  oldAt[offset] = -1;
-  let start = walkCommon(0, -1, -1);
-  if (start.oldPos + 1 >= oldLen && start.newPos + 1 >= newLen) return runsOf(start.node);
+  const first = new Int32Array(3);
+  first[1] = encode(advance(-1, 0), true);
+  trace.push(first);
+  const startPosition = position(first[1]);
+  if (startPosition + 1 >= oldLen && startPosition + 1 >= newLen) return [[KEEP, startPosition + 1]];
 
   for (let d = 1; d <= maxEdit; d += 1) {
+    const row = new Int32Array(2 * d + 3);
+    trace.push(row);
     for (let k = -d; k <= d; k += 2) {
-      const removeIndex = offset + k - 1;
-      const addIndex = offset + k + 1;
-      const removeOld = oldAt[removeIndex];
-      const addOld = oldAt[addIndex];
-      const hasRemove = removeOld !== -2;
-      const hasAdd = addOld !== -2;
-      if (hasRemove) oldAt[removeIndex] = -2;
-      const canRemove = hasRemove && removeOld + 1 < oldLen;
-      const canAdd = hasAdd && addOld - k < newLen;
-      if (!canRemove && !canAdd) {
-        oldAt[offset + k] = -2;
-        continue;
-      }
+      const previous = trace[d - 1];
+      const removeCode = previous[k - 1 + d] | 0;
+      const addCode = previous[k + 1 + d] | 0;
+      const removeOld = (removeCode >> 1) - 2;
+      const addOld = (addCode >> 1) - 2;
+      const canRemove = removeCode !== 0 && removeOld + 1 < oldLen;
+      const canAdd = addCode !== 0 && addOld - k < newLen;
+      if (!canRemove && !canAdd) continue;
       const byDeletion = canRemove ? removeOld + 1 : -2;
       const byInsertion = canAdd ? addOld : -2;
-      let oldPos;
-      let node;
-      if (byDeletion >= byInsertion) {
-        oldPos = removeOld + 1;
-        node = extend(nodeAt[removeIndex], DELETE, 1);
-      } else {
-        oldPos = addOld;
-        node = extend(nodeAt[addIndex], INSERT, 1);
+      const deletion = byDeletion >= byInsertion;
+      const oldPos = deletion ? removeOld + 1 : addOld;
+      const reached = advance(oldPos, k);
+      row[k + d + 1] = encode(reached, deletion);
+      if (reached + 1 >= oldLen && reached - k + 1 >= newLen) {
+        const backward = [];
+        let depth = d;
+        let diagonal = k;
+        while (depth > 0) {
+          const code = trace[depth][diagonal + depth + 1];
+          const wasDeletion = (code & 1) === 0;
+          const priorDiagonal = wasDeletion ? diagonal - 1 : diagonal + 1;
+          const priorOld = position(trace[depth - 1][priorDiagonal + depth]);
+          const currentOld = position(code);
+          const common = wasDeletion ? currentOld - priorOld - 1 : currentOld - priorOld;
+          if (common > 0) backward.push([KEEP, common]);
+          backward.push([wasDeletion ? DELETE : INSERT, 1]);
+          depth -= 1;
+          diagonal = priorDiagonal;
+        }
+        if (startPosition + 1 > 0) backward.push([KEEP, startPosition + 1]);
+        return backward.reverse();
       }
-      const found = walkCommon(k, oldPos, node);
-      if (found.oldPos + 1 >= oldLen && found.newPos + 1 >= newLen) return runsOf(found.node);
-      oldAt[offset + k] = found.oldPos;
-      nodeAt[offset + k] = found.node;
     }
   }
   throw new Error('makefun-diff: search ended without reaching both ends');
